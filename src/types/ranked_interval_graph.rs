@@ -326,4 +326,102 @@ impl<D: Domain, I: Interval<D> + Clone, R: Ranked, P: Clone> RankedIntervalGraph
             None
         }
     }
+
+    // remove a single node and reconnect incoming edges to outgoing edges
+    fn remove_node(&mut self, node_index: NodeIndex) -> Option<NodeIndex> {
+        if !self.nodes.contains_key(&node_index) {
+            return None;
+        }
+
+        // collect incoming edges (edges that point to this node as lower)
+        let incoming_edges = self.lower_to_upper_map.remove(&node_index).unwrap_or_default();
+        // collect outgoing edges (edges that originate from this node as upper)
+        let outgoing_edges = self.upper_to_lower_map.remove(&node_index).unwrap_or_default();
+
+        // Hold parsed edge data for reconnection
+        let mut uppers: Vec<(NodeIndex, I)> = Vec::new();
+        let mut lowers: Vec<(NodeIndex, I)> = Vec::new();
+
+        // remove incoming edges from global edge map and record their upper_index and interval
+        for eidx in incoming_edges.iter() {
+            if let Some(edge) = self.edges.remove(eidx) {
+                // remove this edge index from the upper_to_lower_map of the upper node
+                if let Some(vec) = self.upper_to_lower_map.get_mut(&edge.upper_index) {
+                    vec.retain(|x| x != eidx);
+                }
+                uppers.push((edge.upper_index, edge.interval));
+            }
+        }
+
+        // remove outgoing edges from global edge map and record their lower_index and interval
+        for eidx in outgoing_edges.iter() {
+            if let Some(edge) = self.edges.remove(eidx) {
+                // remove this edge index from the lower_to_upper_map of the lower node
+                if let Some(vec) = self.lower_to_upper_map.get_mut(&edge.lower_index) {
+                    vec.retain(|x| x != eidx);
+                }
+                lowers.push((edge.lower_index, edge.interval));
+            }
+        }
+
+        // create bypass edges between each upper and each lower for any intersecting interval
+        for (up_idx, up_interval) in uppers.iter() {
+            for (low_idx, low_interval) in lowers.iter() {
+                if let Some(intersection) = up_interval.intersect(&low_interval) {
+                    // add_edge will validate nodes exist and use their ranks
+                    let _ = self.add_edge(*up_idx, *low_idx, intersection);
+                }
+            }
+        }
+
+        // finally remove the node itself
+        self.nodes.remove(&node_index);
+
+        Some(node_index)
+    }
+
+    // remove nodes that intersect `interval` and have the provided `rank`.
+    pub fn remove_ranked_interval(&mut self, interval: I, rank: R) -> Option<Vec<NodeIndex>> {
+        let mut to_remove: Vec<NodeIndex> = Vec::new();
+        for (idx, node) in &self.nodes {
+            if node.rank() == rank && node.interval().intersect(&interval).is_some() {
+                to_remove.push(*idx);
+            }
+        }
+
+        if to_remove.is_empty() {
+            return None;
+        }
+
+        let mut removed: Vec<NodeIndex> = Vec::new();
+        for idx in to_remove {
+            if let Some(n) = self.remove_node(idx) {
+                removed.push(n);
+            }
+        }
+
+        Some(removed)
+    }
+
+    // remove all nodes with the provided rank anywhere in the graph
+    pub fn remove_rank(&mut self, rank: R) -> Option<Vec<NodeIndex>> {
+        let mut to_remove: Vec<NodeIndex> = Vec::new();
+        for (idx, node) in &self.nodes {
+            if node.rank() == rank {
+                to_remove.push(*idx);
+            }
+        }
+
+        if to_remove.is_empty() {
+            return None;
+        }
+
+        let mut removed: Vec<NodeIndex> = Vec::new();
+        for idx in to_remove {
+            if let Some(n) = self.remove_node(idx) {
+                removed.push(n);
+            }
+        }
+        Some(removed)
+    }
 }
